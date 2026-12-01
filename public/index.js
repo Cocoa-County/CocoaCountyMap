@@ -66,9 +66,9 @@ let contests = [];
 let data = { contests: [] };
 let precinctsLayer = null;
 let isElectionLoadInProgress = false;
-let activeSnapshotId = null;
+let activeSnapshot = null;
 let activeGeographyId = null;
-let pendingSnapshotId = null;
+let pendingSnapshot = null;
 let electionLoadToken = 0;
 const expandedElectionGroups = new Set();
 let hasAutoExpandedActiveGroup = false;
@@ -89,15 +89,9 @@ function sanitizeAnalyticsParams(params = {}) {
     return cleanParams;
 }
 
-function getActiveSnapshot() {
-    if (!activeSnapshotId || !Array.isArray(window.availableElections)) return null;
-    return window.availableElections.find(snapshot => snapshot.id === activeSnapshotId || snapshot.snapshotId === activeSnapshotId) || null;
-}
-
 function trackMapEvent(eventName, params = {}) {
     if (typeof window.gtag !== 'function') return;
 
-    const activeSnapshot = getActiveSnapshot();
     const eventParams = sanitizeAnalyticsParams({
         page_title: document.title,
         page_path: `${window.location.pathname}${window.location.search}${window.location.hash}`,
@@ -152,9 +146,8 @@ if (copyShareLinkBtn) {
 
 if (loadElectionDatasetBtn) {
     loadElectionDatasetBtn.addEventListener('click', async () => {
-        const pendingSnapshot = getPendingSnapshot();
         if (!pendingSnapshot || !isLoadableSnapshot(pendingSnapshot)) return;
-        if (pendingSnapshot.id === activeSnapshotId || isElectionLoadInProgress) return;
+        if (pendingSnapshot === activeSnapshot || isElectionLoadInProgress) return;
 
         await loadElectionDataset(pendingSnapshot, { updateUrl: true, closeBrowserOnSuccess: true });
     });
@@ -474,7 +467,7 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             getSnapshotIdFromQuery()
         );
         if (selectedSnapshot) {
-            pendingSnapshotId = selectedSnapshot.id;
+            pendingSnapshot = selectedSnapshot;
             await loadElectionDataset(selectedSnapshot, {
                 selectedGeographyId: getLayerIdFromQuery(),
                 selectorStateOverride: getSelectorStateFromQuery(),
@@ -519,7 +512,7 @@ window.addEventListener('popstate', async () => {
     if (!selectedSnapshot) return;
 
     const selectedGeography = getSelectedGeography(selectedSnapshot, requestedLayerId);
-    if (selectedSnapshot.id === activeSnapshotId && idsEqual(selectedGeography?.id, activeGeographyId)) {
+    if (selectedSnapshot === activeSnapshot && idsEqual(selectedGeography?.id, activeGeographyId)) {
         buildElectionSelector(selectedSnapshot, getSnapshotGeographies(selectedSnapshot), selectedGeography, selectorStateOverride);
         return;
     }
@@ -581,9 +574,9 @@ async function loadElectionDataset(snapshot, options = {}) {
             || snapshot.areaLabelField
             || precinctLabelField;
         grouped = selectedGeography?.grouped ?? snapshot.grouped ?? grouped;
-        activeSnapshotId = snapshot.id || null;
+        activeSnapshot = snapshot;
         activeGeographyId = selectedGeography?.id || null;
-        pendingSnapshotId = activeSnapshotId;
+        pendingSnapshot = activeSnapshot;
         applyActiveElectionTitle(snapshot);
 
         buildPrecinctLayer(nextPrecincts || { type: 'FeatureCollection', features: [] }, addData);
@@ -790,7 +783,7 @@ function buildPrecinctLayer(precincts, addData) {
     requestAnimationFrame(attachTieDefsRoot);
 }
 
-function buildElectionSelector(snapshot = getActiveSnapshot(), geographies = getSnapshotGeographies(snapshot), selectedGeography = getSelectedGeography(snapshot, activeGeographyId), selectorStateOverride = null) {
+function buildElectionSelector(snapshot = activeSnapshot, geographies = getSnapshotGeographies(snapshot), selectedGeography = getSelectedGeography(snapshot, activeGeographyId), selectorStateOverride = null) {
     const existingSelectorUiState = window.selector && typeof window.selector.getUiState === 'function'
         ? window.selector.getUiState()
         : null;
@@ -819,7 +812,6 @@ function buildElectionSelector(snapshot = getActiveSnapshot(), geographies = get
             selectedContestValue: selectorUiState?.selectedContestValue,
             selectedChoiceValue: selectorUiState?.selectedChoiceValue,
             onGeographyChange: async geographyId => {
-                const activeSnapshot = getActiveSnapshot();
                 if (!activeSnapshot || isElectionLoadInProgress) return;
                 await loadElectionDataset(activeSnapshot, {
                     selectedGeographyId: geographyId,
@@ -863,8 +855,8 @@ function applyColorblindMode(mode) {
 
 function openElectionBrowser() {
     if (!electionBrowserOverlay) return;
-    if (!pendingSnapshotId && activeSnapshotId) {
-        pendingSnapshotId = activeSnapshotId;
+    if (!pendingSnapshot && activeSnapshot) {
+        pendingSnapshot = activeSnapshot;
     }
     hasAutoExpandedActiveGroup = false;
     renderElectionBrowserList();
@@ -892,7 +884,7 @@ function getShareToggle(toggleName) {
     return document.getElementById(shareToggleIds[toggleName]);
 }
 
-function getCurrentHierarchyState(snapshot = getActiveSnapshot()) {
+function getCurrentHierarchyState(snapshot = activeSnapshot) {
     const electionId = snapshot?.selectionElectionId || snapshot?.electionGroupId || snapshot?.electionId || snapshot?.id || null;
     const snapshotId = snapshot?.id || snapshot?.snapshotId || null;
     const geographyId = snapshot && getSnapshotGeographies(snapshot).length > 1 ? activeGeographyId : null;
@@ -1034,7 +1026,6 @@ function buildShareUrl() {
     const url = new URL(window.location.href);
     url.search = '';
 
-    const activeSnapshot = getActiveSnapshot();
     const selectorState = getCurrentSelectorUiState();
     const includeContest = !!getShareToggle('contest')?.checked;
     const includeView = !!getShareToggle('view')?.checked;
@@ -1167,7 +1158,7 @@ function renderElectionBrowserList() {
         const sortedSnapshots = sortSnapshotsForDisplay(group.snapshots);
         const preferredSnapshot = getPreferredSnapshot(sortedSnapshots);
         const hasMultipleSnapshots = sortedSnapshots.length > 1;
-        const hasActiveSnapshot = sortedSnapshots.some(s => s.id === activeSnapshotId);
+        const hasActiveSnapshot = sortedSnapshots.includes(activeSnapshot);
         const usesSnapshotLabel = sortedSnapshots.some(snapshot => getSnapshotTypeTags(snapshot).length
             || snapshot.resultsTimestamp
             || snapshot.resultstimestamp
@@ -1187,7 +1178,7 @@ function renderElectionBrowserList() {
         electionButton.type = 'button';
         electionButton.className = 'election-browser-election-item';
         const electionIsLoadable = !!preferredSnapshot && isLoadableSnapshot(preferredSnapshot);
-        if (preferredSnapshot && preferredSnapshot.id === pendingSnapshotId) electionButton.classList.add('selected');
+        if (sortedSnapshots.includes(pendingSnapshot)) electionButton.classList.add('selected');
         if (!electionIsLoadable) electionButton.classList.add('unavailable');
         electionButton.disabled = !electionIsLoadable;
 
@@ -1211,7 +1202,7 @@ function renderElectionBrowserList() {
             if (!preferredSnapshot) return;
 
             setExpandedElectionGroup(group.id);
-            pendingSnapshotId = preferredSnapshot.id;
+            pendingSnapshot = preferredSnapshot;
             renderElectionBrowserList();
         });
         section.appendChild(electionButton);
@@ -1242,7 +1233,7 @@ function renderElectionBrowserList() {
             button.type = 'button';
             button.className = 'election-browser-item election-browser-snapshot-item';
             const loadable = isLoadableSnapshot(snapshot);
-            if (snapshot.id === pendingSnapshotId) button.classList.add('selected');
+            if (snapshot === pendingSnapshot) button.classList.add('selected');
             if (!loadable) button.classList.add('unavailable');
             button.disabled = !loadable;
 
@@ -1272,7 +1263,7 @@ function renderElectionBrowserList() {
             button.appendChild(meta);
             if (tagWrap.childNodes.length) button.appendChild(tagWrap);
             button.addEventListener('click', () => {
-                pendingSnapshotId = snapshot.id;
+                pendingSnapshot = snapshot;
                 setExpandedElectionGroup(group.id);
                 renderElectionBrowserList();
             });
@@ -1290,18 +1281,12 @@ function renderElectionBrowserList() {
 function updateLoadDatasetButtonState() {
     if (!loadElectionDatasetBtn) return;
 
-    const pendingSnapshot = getPendingSnapshot();
     const canLoad = !!pendingSnapshot
         && isLoadableSnapshot(pendingSnapshot)
-        && pendingSnapshot.id !== activeSnapshotId
+        && pendingSnapshot !== activeSnapshot
         && !isElectionLoadInProgress;
 
     loadElectionDatasetBtn.disabled = !canLoad;
-}
-
-function getPendingSnapshot() {
-    if (!pendingSnapshotId || !Array.isArray(window.availableElections)) return null;
-    return window.availableElections.find(snapshot => snapshot.id === pendingSnapshotId || snapshot.snapshotId === pendingSnapshotId) || null;
 }
 
 function trackDynamicTitlePageView() {
@@ -1853,28 +1838,25 @@ function idsEqual(left, right) {
 function getSelectedElection(snapshotDatasets, defaultElectionId, requestedElectionId, requestedSnapshotId) {
     if (!Array.isArray(snapshotDatasets) || !snapshotDatasets.length) return null;
 
-    if (requestedSnapshotId) {
-        const requestedSnapshot = snapshotDatasets.find(s => idsEqual(s.id, requestedSnapshotId) || idsEqual(s.snapshotId, requestedSnapshotId));
-        if (requestedSnapshot) return requestedSnapshot;
-    }
+    for (const electionId of [requestedElectionId, defaultElectionId]) {
+        if (!electionId) continue;
 
-    if (requestedElectionId) {
-        const requestedElection = snapshotDatasets.find(s => idsEqual(s.id, requestedElectionId) || idsEqual(s.snapshotId, requestedElectionId));
-        if (requestedElection) return requestedElection;
+        const electionSnapshots = snapshotDatasets.filter(snapshot =>
+            idsEqual(snapshot.selectionElectionId, electionId) || idsEqual(snapshot.electionGroupId, electionId)
+        );
+        if (electionSnapshots.length) {
+            if (requestedSnapshotId && idsEqual(electionId, requestedElectionId)) {
+                const match = electionSnapshots.find(snapshot => idsEqual(snapshot.id, requestedSnapshotId));
+                if (match) return match;
+            }
+            const preferred = getPreferredSnapshot(electionSnapshots);
+            if (idsEqual(electionId, requestedElectionId) || isLoadableSnapshot(preferred)) return preferred;
+            continue;
+        }
 
-        let requestedElectionSnapshots = snapshotDatasets.filter(s => idsEqual(s.electionGroupId, requestedElectionId) && isLoadableSnapshot(s));
-        if (requestedElectionSnapshots.length) return getPreferredSnapshot(requestedElectionSnapshots);
-
-        requestedElectionSnapshots = snapshotDatasets.filter(s => idsEqual(s.electionGroupId, requestedElectionId));
-        if (requestedElectionSnapshots.length) return getPreferredSnapshot(requestedElectionSnapshots);
-    }
-
-    if (defaultElectionId) {
-        let defaultSnapshot = snapshotDatasets.find(s => idsEqual(s.id, defaultElectionId) || idsEqual(s.snapshotId, defaultElectionId));
-        if (defaultSnapshot) return defaultSnapshot;
-
-        let defaultElectionSnapshots = snapshotDatasets.filter(s => idsEqual(s.electionGroupId, defaultElectionId) && isLoadableSnapshot(s));
-        if (defaultElectionSnapshots.length) return getPreferredSnapshot(defaultElectionSnapshots);
+        // Older links can identify a dataset by its snapshot ID alone.
+        const legacyMatches = snapshotDatasets.filter(snapshot => idsEqual(snapshot.id, electionId));
+        if (legacyMatches.length === 1) return legacyMatches[0];
     }
 
     return snapshotDatasets.find(isLoadableSnapshot) || snapshotDatasets[0];
